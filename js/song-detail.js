@@ -1595,7 +1595,7 @@ function _editedText({ verses, history, canEdit, write, save }) {
   const doc = {
     verses, history, canEdit,
     onChange: () => {},
-    showHistory: () => {},          // the view redraws what undo landed on
+    showHistory: () => {},          // the view redraws what undo landed on (now, was)
     onStep: () => {},               // told of each undo (true) or redo
     typed(next) {
       if (!history.pending) {
@@ -1634,11 +1634,12 @@ function _editedText({ verses, history, canEdit, write, save }) {
     // Undo moves from `from` to `to`; redo the other way round.
     step(from, to) {
       if (!from.length) return;
-      to.push(doc.verses);
+      const was = doc.verses;
+      to.push(was);
       const t = from.pop();
       doc.settle(t);
       doc.onStep(from === history.undo);
-      doc.showHistory(t);
+      doc.showHistory(t, was);
     }
   };
   return doc;
@@ -1749,7 +1750,6 @@ function _renderTextTab(content) {
   const body = _renderVersesView({
     active, canEdit,
     version: versionDoc, original: originalDoc, focusDoc, activate,
-    setShowHistory: (fn) => { versionDoc.showHistory = fn; },
     setLookupTarget: (fn) => { lookupTarget = fn; }
   });
   content.appendChild(el('div', { class: 'text-tab-wrap' }, [body.el, switcher]));
@@ -2149,6 +2149,10 @@ function _renderVersesView(ctx) {
     // against one that was only ever a mark (an "[Interlude]", say).
     let lyricsOnFocus = '';
     ta.addEventListener('blur', (e) => {
+      // Left only while the verses are drawn again under the caret (see
+      // _redrawKeepingCaret): what is drawn is the text as it now is, so
+      // nothing here is to be taken out — an undo may just have put it back.
+      if (e.relatedTarget && e.relatedTarget.classList.contains('caret-hold')) return;
       // A row made to write a verse in (see insertBefore), left with
       // none written: back out it goes.
       if (cell.row.inserted && !ta.value.trim() && [...cell.row.values()].every(c => c.k == null)) {
@@ -2427,8 +2431,14 @@ function _renderVersesView(ctx) {
    * rows under it do not move, and done again with it — each only while
    * its version has not been written in since. */
   const tied = [];
+  // Each drawn again by the step that took them along, not on their own.
+  let tiedStepping = false;
   orig.doc.onStep = (undo) => {
     const depth = orig.doc.history.undo.length;
+    tiedStepping = true;
+    try { stepTied(undo, depth); } finally { tiedStepping = false; }
+  };
+  const stepTied = (undo, depth) => {
     tied.forEach(x => {
       const h = x.doc.history;
       if (undo && depth < x.depth && x.doc.verses === x.now && h.undo[h.undo.length - 1] === x.was) {
@@ -2488,9 +2498,51 @@ function _renderVersesView(ctx) {
     wrap.scrollTop = keep;
     _syncVerseNotes();
   }
-  ctx.setShowHistory(redraw);
   ctx.original.showHistory = redraw;
-  trs.forEach(s => { s.doc.showHistory = redraw; });
+  sides.forEach(s => { s.doc.showHistory = (now, was) => stepped(s, now, was); });
+
+  /* What an undo or redo landed on, drawn. Tapped while writing in a box,
+   * the keyboard stays up: the caret goes on to where the step changed
+   * the text — the end of what it put back, in the verse it touched, or
+   * the verse before one it took out — and past the redraw in between
+   * as with text coming in (see _redrawKeepingCaret). */
+  function stepped(s, now, was) {
+    if (tiedStepping) return;
+    const a = document.activeElement;
+    if (!a || !list.contains(a) || a.tagName !== 'TEXTAREA') { redraw(); return; }
+    const at = stepCaret(s, now, was, a.getBoundingClientRect().top);
+    if (at) _redrawKeepingCaret(at, redraw);
+    else redraw();
+  }
+  function stepCaret(s, now, was, top) {
+    const same = (x, y) => x.mark === y.mark && x.lyrics === y.lyrics;
+    let j = 0;
+    while (j < now.length && j < was.length && same(now[j], was[j])) j++;
+    if (!now.length) return null;
+    let k, pos;
+    if (now.length < was.length) {
+      // A verse taken out: the caret at the end of the one before it.
+      k = Math.max(0, j - 1);
+      pos = j > 0 ? now[k].lyrics.length : 0;
+    } else if (j >= now.length) {
+      k = now.length - 1;
+      pos = now[k].lyrics.length;
+    } else if (now.length > was.length) {
+      // A verse put back: the caret at its end.
+      k = j;
+      pos = now[k].lyrics.length;
+    } else {
+      // A verse written over: the caret after what changed in it.
+      k = j;
+      const n = now[k].lyrics, o = was[k].lyrics;
+      let p = 0;
+      while (p < n.length && p < o.length && n[p] === o[p]) p++;
+      let q = 0;
+      while (q < n.length - p && q < o.length - p && n[n.length - 1 - q] === o[o.length - 1 - q]) q++;
+      pos = n.length - q;
+    }
+    return { key: keyOf(s), k, verse: now[k], start: pos, end: pos, top, reveal: true };
+  }
 
   /* Text written elsewhere into one side — 'original', or a version's id
    * — shown as it comes in (see _textCameIn). Null when that side is not
@@ -2566,7 +2618,10 @@ function _renderVersesView(ctx) {
     if (!cell || !cell.box) return false;
     cell.box.focus({ preventScroll: true });
     cell.box.setSelectionRange(at.start, at.end);
-    wrap.scrollTop += cell.box.getBoundingClientRect().top - at.top;
+    // After an undo, the box it changed brought into view, where that
+    // takes scrolling; otherwise the box where the one written in was.
+    if (at.reveal) cell.box.scrollIntoView({ block: 'nearest' });
+    else wrap.scrollTop += cell.box.getBoundingClientRect().top - at.top;
     return true;
   }
 
