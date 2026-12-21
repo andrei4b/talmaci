@@ -269,25 +269,50 @@ let _currentRoute = null;
  * and replacing the URL does not change that. */
 let _leavingInnerPage = false;
 
+// How long a step back is given to land before the tab is opened without
+// it. Within the app it takes a few milliseconds.
+const STEP_BACK_MS = 500;
+
 function _switchTab(route) {
   const here = location.hash || '#/';
-  if (here === route) return;
+  if (here === route) {
+    // The address is there already but the screen is not: draw it.
+    if (_currentRoute !== route) _renderCurrentScreen();
+    return;
+  }
   const st = history.state;
   if (st && st.talmaciBibleSearch) {
+    if (_leavingInnerPage) return;
     _leavingInnerPage = true;
-    window.addEventListener('popstate', () => { _leavingInnerPage = false; _switchTab(route); }, { once: true });
+    const leave = () => {
+      clearTimeout(timer);
+      window.removeEventListener('popstate', leave);
+      _leavingInnerPage = false;
+      _switchTab(route);
+    };
+    // The search's entry can outlive the one under it, as Text's can (see
+    // _backToText): then it is made the tab's own instead of popped.
+    const timer = setTimeout(() => {
+      const { talmaciBibleSearch, ...rest } = history.state || {};
+      history.replaceState(rest, '');
+      leave();
+    }, STEP_BACK_MS);
+    window.addEventListener('popstate', leave);
     history.back();
     return;
   }
   if (st && st.talmaciFromText === route) {
-    _backToText();
+    _backToText(route);
     return;
   }
   if (_tabForHash(here) === 'text') {
     history.pushState({ talmaciFromText: here }, '', route);
     _markDepth();
   } else {
-    history.replaceState(st, '', route);
+    // Leaving Sinonime, the steps its frame added are settled; coming to
+    // it, they are counted from here (see _stepsToText).
+    history.replaceState(st && here === '#/sinonime' ? { ...st, talmaciSteps: _stepsToText() } : st, '', route);
+    if (st && route === '#/sinonime') _markDepth();
   }
   _renderCurrentScreen();
 }
@@ -299,16 +324,59 @@ function _switchTab(route) {
  * button took that many taps to answer. The Navigation API's back() moves
  * between this page's own entries and passes over the frame's.
  *
- * Without it, the length the history had when the entry was pushed tells
- * how many steps were added since. That count is wrong only after back
- * inside dexonline itself, which leaves the length as it was. */
-function _backToText() {
-  if (window.navigation && navigation.canGoBack) { navigation.back(); return; }
-  const depth = history.state && history.state.talmaciDepth;
-  history.go(depth ? Math.min(-1, depth - 1 - history.length) : -1);
+ * Without it, the steps are counted (see _stepsToText).
+ *
+ * The entry's own word that Text is under it is not enough: a phone that
+ * drops the app while it is in the background — behind the commentary, say
+ * — can bring back the entry without the ones below. Stepping back then
+ * goes nowhere and says nothing, and the Text button was dead for good. So
+ * where the entries can be seen they are looked at first, and a step that
+ * has not landed in time is given up: Text takes this entry's place. */
+let _steppingBack = false;
+
+function _backToText(route) {
+  if (_steppingBack) return;
+  const nav = window.navigation;
+  if (nav && nav.currentEntry) {
+    const under = nav.entries()[nav.currentEntry.index - 1];
+    if (!under || !under.url || (new URL(under.url).hash || '#/') !== route) { _replaceWithText(route); return; }
+  }
+  const here = location.hash;
+  _steppingBack = true;
+  setTimeout(() => {
+    _steppingBack = false;
+    if (location.hash === here) _replaceWithText(route);
+    else if (_currentRoute !== (location.hash || '#/')) _renderCurrentScreen();
+  }, STEP_BACK_MS);
+  if (nav && nav.currentEntry) {
+    // Both reject when the step fails, which the timer above answers.
+    const step = nav.back();
+    step.committed.catch(() => {});
+    step.finished.catch(() => {});
+    return;
+  }
+  history.go(-_stepsToText());
 }
 
-// Recorded on the entry just pushed, for _backToText's fallback.
+/* How many steps back Text is, for browsers without the Navigation API:
+ * one, and as many as the Sinonime frame has added, told by how much the
+ * history grew while Sinonime was open. Only then: a sheet or the Bible
+ * search leaves the history longer once closed, as a step forward, and
+ * counting those sent the Text button past Text, or nowhere at all. Still
+ * wrong after back inside dexonline itself, which leaves the length as it
+ * was, or a sheet opened over it. */
+function _stepsToText() {
+  const { talmaciDepth: depth, talmaciSteps: steps = 1 } = history.state || {};
+  return steps + (depth && location.hash === '#/sinonime' ? Math.max(0, history.length - depth) : 0);
+}
+
+// With no state: what this entry remembered is about another tab.
+function _replaceWithText(route) {
+  history.replaceState(null, '', route);
+  _renderCurrentScreen();
+}
+
+// The history's length as of now, on the current entry, for _stepsToText.
 function _markDepth() {
   history.replaceState({ ...history.state, talmaciDepth: history.length }, '');
 }
