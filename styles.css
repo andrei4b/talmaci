@@ -254,7 +254,16 @@ a { color: inherit; text-decoration: none; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.song-list__snippet { color: var(--color-text-muted); font-size: 0.9rem; }
+/* Two lines at most, however wide its letters or narrow the screen: what
+   does not fit gives way to a "…", as where _snippet in songs.js cuts it. */
+.song-list__snippet {
+  color: var(--color-text-muted);
+  font-size: 0.9rem;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 /* Where a song stands and who is on it, under its snippet. */
 .song-list__meta {
   display: flex;
