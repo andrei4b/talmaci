@@ -8,7 +8,8 @@
  *
  * State (which book/chapter is open, whether search is showing) is
  * module-level like Rime's, so switching to another tab and back returns
- * to the same page instead of resetting to Geneza 1.
+ * to the same page instead of resetting to Geneza 1. The chapter and how
+ * far down it are also kept across restarts of the app (see place.js).
  */
 (function () {
 const { el, toast, copyToClipboard, copyWithToast, isNetworkError, offlineNotice } = window.Utils;
@@ -181,8 +182,14 @@ function _renderReader(host) {
     target: '_blank',
     rel: 'noopener'
   }, ['Comentariu Enduring Word ↗']));
-  body.addEventListener('scroll', () => { _readScrollTop = body.scrollTop; });
+  body.addEventListener('scroll', () => {
+    // Told late, once the tab has been left: a page taken off reads as 0.
+    if (!body.isConnected) return;
+    _readScrollTop = body.scrollTop;
+    _keepPlace();
+  });
   host.appendChild(body);
+  _keepPlace();
   if (_pendingVerse) {
     _scrollVerseIntoView(host, _pendingVerse);
     _pendingVerse = null;
@@ -689,6 +696,23 @@ function show(bookIdx, chapter, verse) {
   }
 }
 
+function _keepPlace() {
+  window.Place.set({ bible: { book: _bookIdx, chapter: _chapter, top: _readScrollTop } });
+}
+
+// The chapter open when the app was last used, or Geneza 1 with none kept.
+// A chapter past the book's end is put right when it is drawn.
+function restore(place) {
+  const p = place && Number.isInteger(place.book) && place.book >= 0 && place.book < COMMENTARY_SLUGS.length
+    && Number.isInteger(place.chapter) ? place : { book: 0, chapter: 1 };
+  _view = 'read';
+  _bookIdx = p.book;
+  _chapter = p.chapter;
+  _selected.clear();
+  _targetVerse = _pendingVerse = null;
+  _readScrollTop = Number(p.top) || 0;
+}
+
 /* A word from elsewhere — the editor's lookup: the tab opens on its search,
  * already run. Only the state is set, as with show(); render pushes the
  * search's history entry, so back returns to the reader. */
@@ -698,6 +722,6 @@ function search(word) {
   _searchScrollTop = 0;
 }
 
-window.BibleTab = { render, preload, show, search };
+window.BibleTab = { render, preload, show, search, restore };
 
 })();

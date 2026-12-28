@@ -263,7 +263,8 @@ async function signOut() {
     try { localStorage.setItem(CLEAR_KEY, '1'); } catch (_) {}
     _leaving = true;
   }
-  if (_fbUser) _writeCachedProfile(_fbUser.uid, null);
+  const uid = _fbUser && _fbUser.uid;
+  if (uid) _writeCachedProfile(uid, null);
   try {
     await auth.signOut();
   } catch (err) {
@@ -271,6 +272,7 @@ async function signOut() {
     try { localStorage.removeItem(CLEAR_KEY); } catch (_) {}
     throw err;
   }
+  if (uid) window.Place.forget(uid);
   if (!_leaving) return;
   location.reload();
   // Never settles: nothing after this may run in the page being left, and a

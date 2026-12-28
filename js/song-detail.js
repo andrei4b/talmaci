@@ -109,6 +109,10 @@ let _otherHistories = new Map();
 // the same way.
 let _versesScrollTop = 0;
 
+// The song left open when the app was last closed, until it is on screen:
+// { id, top, atStart }. See resume.
+let _resume = null;
+
 /* On a big screen every version gets a column of its own — beside the
  * original, for a translation — so each row lines up the same verse in all
  * of them; see _renderVersesView. The active version is then simply the
@@ -200,6 +204,15 @@ async function render(root, songId, openNotesFor, entered) {
     return;
   }
 
+  const resumed = _resume && _resume.id === songId ? _resume : null;
+  _resume = null;
+  if (!_song && resumed && resumed.atStart && root.isConnected) {
+    // Gone since: nobody asked for it just now, so the list, with no word.
+    window.Songs.noteDeleted(songId);
+    window.App.goUpToList(true);
+    return;
+  }
+
   if (!_song) {
     // Deleted, or not visible to this member (see Db.getSong). Reached by
     // going back to a song deleted on another device, or deleted here
@@ -217,6 +230,11 @@ async function render(root, songId, openNotesFor, entered) {
   }
 
   _showNotesFor(openNotesFor);
+  if (resumed && !openNotesFor) {
+    // The version is settled first: a change of version starts at the top.
+    _syncUndoState(_versions.find(v => v.id === _activeVersionId));
+    _versesScrollTop = Number(resumed.top) || 0;
+  }
   _renderShell(root);
   // A tapped notification's observations open once it is known when you
   // last read them: opened before, every one of them was marked new.
@@ -1813,7 +1831,13 @@ function _renderVersesView(ctx) {
 
   const list = el('div', { class: 'verses' + (hasOrig ? '' : ' verses--solo') });
   const wrap = el('div', { class: 'verses-wrap' + (grid ? ' verses-wrap--all' : '') }, [list]);
-  wrap.addEventListener('scroll', () => { _versesScrollTop = wrap.scrollTop; });
+  const keepPlace = () => { if (_song) window.Place.set({ song: { id: _song.id, top: _versesScrollTop } }); };
+  wrap.addEventListener('scroll', () => {
+    // Told late, once the song has been left: a page taken off reads as 0.
+    if (!wrap.isConnected) return;
+    _versesScrollTop = wrap.scrollTop;
+    keepPlace();
+  });
   // Every column as wide as the others, and never narrower than the
   // song's longest line needs (see fitColumns): past what fits, the rows
   // scroll sideways together.
@@ -2638,6 +2662,7 @@ function _renderVersesView(ctx) {
       if (grid && document.fonts) document.fonts.ready.then(() => { if (wrap.isConnected) fitColumns(); });
       void wrap.offsetHeight;
       wrap.scrollTop = _versesScrollTop;
+      if (wrap.isConnected) keepPlace();
       _syncVerseNotes();
     }
   };
@@ -3370,6 +3395,13 @@ async function _generateMotAMot(root) {
   }
 }
 
+/* The next render of this song puts it back at `top`, where it was when
+ * the app was last closed. `atStart`: the app is opening on it by itself,
+ * so if it is gone the list opens instead. */
+function resume(id, top, atStart) {
+  _resume = { id, top, atStart: !!atStart };
+}
+
 // Drops the open song so the next account never sees it (see Songs.reset).
 function reset() {
   _unwatchNotes(true);
@@ -3381,6 +3413,7 @@ function reset() {
   _seen = {};
   _seenFor = null;
   _song = null;
+  _resume = null;
   _versions = [];
   _activeVersionId = null;
   _undoStateVersionId = undefined;
@@ -3391,6 +3424,6 @@ function reset() {
   _versesScrollTop = 0;
 }
 
-window.SongDetail = { render, reset };
+window.SongDetail = { render, resume, reset };
 
 })();

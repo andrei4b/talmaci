@@ -20,9 +20,9 @@ let _loaded = false;
 let _listScrollTop = 0;
 let _query = '';
 // Which list is showing: the group's shared songs, or this user's own
-// personal ones. Module state like _query, deliberately not localStorage: a
-// choice that quietly persists across sessions is a good way to wonder
-// where half your songs went.
+// personal ones. Kept across restarts (see place.js), unlike _query: the
+// button at the top always names the list, where a filter left on would
+// only look like missing songs.
 let _scope = 'group';
 // Fetched once per session and cached — every visit after the first shows
 // the real name immediately instead of a placeholder.
@@ -124,6 +124,7 @@ function _openScopeSheet() {
     closeSheet(overlay);
     if (_scope === value) return;
     _scope = value;
+    window.Place.set({ scope: value });
     _scopeBtnEl.replaceWith(_renderScopeButton());
     _renderList(_listWrap);
   };
@@ -544,6 +545,11 @@ document.addEventListener('visibilitychange', () => {
   if (away && _listWrap && _listWrap.isConnected) _checkUnread();
 });
 
+// The list that was showing when the app was last open; before the first render.
+function restore(scope) {
+  _scope = scope === 'personal' ? 'personal' : 'group';
+}
+
 function reset() {
   _gen++;
   _songs = [];
@@ -570,6 +576,6 @@ function reset() {
 // until the list has loaded it.
 function groupName() { return _groupName; }
 
-window.Songs = { render, refresh, noteUpdated, noteDeleted, notesUnread, reset, groupName };
+window.Songs = { render, restore, refresh, noteUpdated, noteDeleted, notesUnread, reset, groupName };
 
 })();

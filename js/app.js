@@ -140,9 +140,10 @@ async function boot() {
     _resetUserData();
     // Signing in happens after a load, not before it: notifications this
     // member had on here before signing out come back now (see push.js).
-    if (uid) window.Push.refresh();
+    if (uid) { _restorePlace(); window.Push.refresh(); }
   });
   window.Auth.onChange(_renderCurrentScreen);
+  _resumeSong(_restorePlace());
   _anchorOnText();
   window.addEventListener('hashchange', _renderCurrentScreen);
   window.addEventListener('offline', () => toast('Ai rămas fără internet. Melodiile deschise deja, rimele și Biblia merg în continuare.'));
@@ -175,6 +176,51 @@ function _resetUserData() {
   _textRoute = '#/';
   const h = location.hash || '';
   if (h.startsWith('#/song/') || h === '#/jurnal') history.replaceState(null, '', '#/');
+}
+
+/* Puts back where this account was on this device when the app was last
+ * open (see place.js): the list, the dictionary, the Bible's chapter.
+ * Before the first screen is drawn. Returns the place. */
+function _restorePlace() {
+  const place = window.Place.get();
+  window.Songs.restore(place.scope);
+  if (window.BibleTab) window.BibleTab.restore(place.bible);
+  _dictRoute = DICTIONARIES.some(d => d.route === place.dict) ? place.dict : '#/sinonime';
+  return place;
+}
+
+/* And the song that was open, if the app was used lately. Only at boot,
+ * and only where the address does not already say where to go: a tapped
+ * notification or a link opens its own, and a reload stays where it was.
+ * The list goes under the song, so back leads to it as usual. */
+function _resumeSong(place) {
+  const user = window.Auth.currentUser();
+  if (!user || !user.groupId || !place.song) return;
+  const song = window.Place.recentSong(place);
+  // Forgotten once it is too old, or using the app now would renew it.
+  if (!song) { window.Place.set({ song: null }); return; }
+  const route = '#/song/' + encodeURIComponent(song.id);
+  const here = location.hash || '#/';
+  if (here === route) { window.SongDetail.resume(song.id, song.top); return; }
+  if (here !== '#/') {
+    // Another tab, reloaded: Text still leads back to the song.
+    if (_tabForHash(here) !== 'text') { _textRoute = route; window.SongDetail.resume(song.id, song.top); }
+    return;
+  }
+  const nav = performance.getEntriesByType('navigation')[0];
+  if (nav && nav.type === 'reload') return;
+  window.SongDetail.resume(song.id, song.top, true);
+  history.replaceState(null, '', '#/');
+  history.pushState({ talmaciFromList: true }, '', route);
+}
+
+// Keeps the Text tab's song, or that none is open. The scroll of a song
+// already kept is left as it is: the song page keeps that itself.
+function _keepTextPlace(hash) {
+  const m = hash.match(/^#\/song\/(.+)$/);
+  const id = m ? decodeURIComponent(m[1]) : null;
+  const kept = window.Place.get().song;
+  if (id !== (kept ? kept.id : null)) window.Place.set({ song: id ? { id, top: 0 } : null });
 }
 
 function _renderBootLoading() {
@@ -484,8 +530,8 @@ function _renderRoute(root) {
   const entered = hash !== _currentRoute &&
     (!!openNotesFor || !_currentRoute || _tabForHash(_currentRoute) === 'text');
   if (hash !== _currentRoute) { _prevRoute = _currentRoute; _currentRoute = hash; }
-  if (tab === 'text') _textRoute = hash;
-  if (tab === 'dictionare') _dictRoute = hash;
+  if (tab === 'text') { _textRoute = hash; _keepTextPlace(hash); }
+  if (tab === 'dictionare') { _dictRoute = hash; window.Place.set({ dict: hash }); }
 
   // Record, once per entry, whether this song was opened from the list.
   // The list's links are plain anchors, so the push happens in the browser

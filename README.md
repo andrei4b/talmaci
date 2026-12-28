@@ -267,6 +267,7 @@ js/db.js                       Firestore data layer (songs, versions)
 js/verses.js                    A song's text as its list of verses
 js/translate.js                 Client for the translateText function
 js/utils.js                      DOM helpers, toast, sheet stack
+js/place.js                       Where you were, kept across restarts
 js/ro-phonetics.js                Romanian G2P, syllables, stress — shared
                                     by the app AND the index build script
 js/rhyme.js                        Loads the rhyme index, answers queries
