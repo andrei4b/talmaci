@@ -11,6 +11,10 @@
  *
  * The page is then told by the bar at the top, and moves only when its
  * Actualizează is tapped, never on its own: something may be half-written.
+ * Except right at the start, while nothing has been touched yet: a start
+ * on a slow connection opens the stored page, of the last release, and
+ * finds the new one moments later. Then it moves by itself, once, and
+ * js/place.js brings back the same place.
  * By then the whole release is stored, so the reload is quick, and even
  * on a stalled network the page it falls back to is the new one.
  *
@@ -35,6 +39,16 @@ const release = (() => {
 // While the app is on screen it asks again this often, so a release that
 // lands while someone is looking at the app is offered without leaving it.
 const CHECK_EVERY_MS = 2 * 60 * 1000;
+// How long after the start the page may still move on its own.
+const QUIET_FOR_MS = 10 * 1000;
+// The release last moved to that way, so that a page that comes back the
+// same is not loaded over and over: the second time, the bar.
+const QUIET_KEY = 'talmaci.quietUpdate';
+// Whether the page has been used since it opened. One opened by a tapped
+// notification counts as used: its observations would not open again.
+let _touched = /\/notes\//.test(location.hash);
+['pointerdown', 'touchstart', 'wheel', 'keydown', 'input', 'popstate', 'hashchange'].forEach(type =>
+  window.addEventListener(type, () => { _touched = true; }, { capture: true, passive: true }));
 // The check under way, which another asking joins rather than repeats.
 let _checking = null;
 // The newer release the worker holds, once one is known.
@@ -55,7 +69,7 @@ function _workerRelease(worker) {
 
 async function _compare(worker) {
   const r = await _workerRelease(worker);
-  if (release && r > Number(release)) { _newer = r; _showBar(); }
+  if (release && r > Number(release)) { _newer = r; if (!_moveQuietly()) _showBar(); }
   return _newer;
 }
 
@@ -92,6 +106,19 @@ async function _check(onDownloading) {
 
 function apply() { location.reload(); }
 
+let _moving = false;
+function _moveQuietly() {
+  if (_moving) return true;
+  if (_touched || performance.now() > QUIET_FOR_MS) return false;
+  try {
+    if (Number(sessionStorage.getItem(QUIET_KEY)) >= _newer) return false;
+    sessionStorage.setItem(QUIET_KEY, String(_newer));
+  } catch (_) { return false; }
+  _moving = true;
+  apply();
+  return true;
+}
+
 function newer() { return _newer; }
 
 function _showBar() {
@@ -108,6 +135,9 @@ function _showBar() {
 
 if (sw) {
   sw.addEventListener('controllerchange', () => { _compare(sw.controller); });
+  // The worker may be the newer one already, installed while the app was
+  // closed.
+  _compare(sw.controller);
   // On coming back, on the connection coming back, and every so often
   // while on screen. Asking costs one small request, so there is no gap
   // between them: a check that ran just before a deploy finished must not

@@ -28,7 +28,8 @@
  * fresh attempt once connectivity was actually back. */
 // The release, also in the ?v= of every app file index.html loads — bump
 // the two together (see index.html).
-const CACHE_NAME = 'talmaci-shell-v211';
+const CACHE_NAME = 'talmaci-shell-v212';
+const RELEASE = Number(CACHE_NAME.match(/\d+$/)[0]);
 const NETWORK_TIMEOUT_MS = 1500;
 // The Bible text (~4 MB) and the rhyme index (~5.7 MB) are static, so unlike
 // the rest of the shell they are served cache-first: no re-download on every
@@ -62,13 +63,27 @@ const SHELL_FILES = [
   './icons/icon-maskable-512.png'
 ];
 
+// The release a page is of, by the ?v= of the files it loads.
+function _pageRelease(html) {
+  const m = html.match(/src="\.\/js\/[^"]+\?v=(\d+)"/);
+  return m ? Number(m[1]) : 0;
+}
+
 /* Stores index.html and the app files it loads, as one release. The same
  * copy of the page is stored that the file list was read from, so the
- * cached page and its files can't come from two different deploys. */
+ * cached page and its files can't come from two different deploys.
+ *
+ * Nor from another release than this worker's: just after a deploy the
+ * server's caches may still hand out the last page beside the new worker.
+ * Stored under this release, that page opened at every slow start, and
+ * each time offered the update already made. The install fails instead,
+ * and the next look for a new release tries again (see js/update.js). The
+ * query, which the server ignores, is there to get past those caches. */
 async function _cacheShell(cache) {
-  const res = await fetch('./index.html', { cache: 'no-store' });
+  const res = await fetch('./index.html?release=' + RELEASE, { cache: 'no-store' });
   if (!res.ok) throw new Error('index.html: ' + res.status);
   const html = await res.text();
+  if (_pageRelease(html) !== RELEASE) throw new Error('index.html is of release ' + _pageRelease(html));
   const files = [...html.matchAll(/(?:src|href)="(\.\/(?:js\/[^"]+|styles\.css[^"]*))"/g)].map(m => m[1]);
   await cache.addAll(files.map(f => new Request(f, { cache: 'no-store' })));
   const page = () => new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
@@ -213,6 +228,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // The page itself: of the network's answer, only a page of this very
+  // release is stored, for the same reason as in _cacheShell — a newer one
+  // comes with its own worker, which stores it with its files. An older
+  // one, from a server cache that has not caught up, is not even shown
+  // where the stored one can be.
+  const isPage = req.mode === 'navigate' || path.endsWith('/') || path.endsWith('/index.html');
+
   // cache: 'no-store' bypasses the browser's own HTTP cache, not just this
   // service worker's cache — a plain fetch() can still be served from HTTP
   // cache under the hood depending on GitHub Pages' response headers,
@@ -221,16 +243,23 @@ self.addEventListener('fetch', (event) => {
   // Caching the response is chained off the network fetch itself, not off
   // whichever side of the race below wins — so a slow response that loses
   // the race still updates the cache once it finally arrives, instead of
-  // being thrown away.
-  const networkFetch = fetch(req, { cache: 'no-store' }).then(res => {
+  // being thrown away. And the worker is kept running until it is stored:
+  // answered from the cache, it could be stopped before that.
+  let stored = null;
+  const networkFetch = fetch(req, { cache: 'no-store' }).then(async (res) => {
+    if (!res.ok || res.type !== 'basic') return res;
     // Copied now, not once the cache is open: by then the page may have
     // read the body, and clone() throws on a used one.
-    if (res.ok && res.type === 'basic') {
-      const copy = res.clone();
-      caches.open(CACHE_NAME).then(cache => cache.put(req, copy));
+    const copy = res.clone();
+    if (isPage) {
+      const release = _pageRelease(await res.clone().text());
+      if (release && release < RELEASE && await caches.match(req)) return null;
+      if (release !== RELEASE) return res;
     }
+    stored = caches.open(CACHE_NAME).then(cache => cache.put(req, copy)).catch(() => {});
     return res;
   }).catch(() => null);
+  event.waitUntil(networkFetch.then(() => stored));
 
   const timeout = new Promise(resolve => setTimeout(() => resolve(null), NETWORK_TIMEOUT_MS));
 
@@ -249,7 +278,7 @@ self.addEventListener('fetch', (event) => {
 // tell whether it is newer than the one the page is running.
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'talmaci-release' && event.ports[0]) {
-    event.ports[0].postMessage({ release: Number(CACHE_NAME.match(/\d+$/)[0]) });
+    event.ports[0].postMessage({ release: RELEASE });
   }
 });
 
