@@ -259,7 +259,8 @@ function noteVersions(songId, versions) {
 
 /* How a song begins: the original of a translation; of a composition, the
  * version it opens on, or while that one is empty, the last one with any
- * text. */
+ * text. Ends in "…" where there is more of it. */
+const SNIPPET_LENGTH = 80;
 function _snippet(song) {
   let verses = song.originalVerses;
   if (isOriginal(song)) {
@@ -269,7 +270,8 @@ function _snippet(song) {
     const shown = written(opens) ? opens : versions.filter(written).pop();
     verses = shown ? shown.verses : [];
   }
-  return window.Sections.strip(window.Verses.toText(window.Verses.read(verses))).slice(0, 80);
+  const text = window.Sections.strip(window.Verses.toText(window.Verses.read(verses)));
+  return text.length > SNIPPET_LENGTH ? text.slice(0, SNIPPET_LENGTH).trimEnd() + '…' : text;
 }
 
 // Re-fetches from Firestore — there are no live listeners for another
