@@ -1,6 +1,6 @@
 /* songs.js — main page: the song list (search, add, navigate to detail). */
 (function () {
-const { $, el, toast, debounce, openSheet, closeSheet, closeSheetThen, icons, normalizeUrl, isShared,
+const { $, el, toast, debounce, openSheet, closeSheet, closeSheetThen, icons, normalizeUrl, isShared, isOriginal, orderVersions,
         songStatus, statusLabel, songWorkers, isOffline, isNetworkError, failText, offlineNotice } = window.Utils;
 
 const CHEVRON_DOWN_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>`;
@@ -28,6 +28,13 @@ let _scope = 'group';
 // the real name immediately instead of a placeholder.
 let _groupName = '';
 let _scopeBtnEl = null;
+// Song id -> its versions, for the compositions: having no original, they
+// are previewed by the text of a version (see _snippet).
+let _versionsOf = new Map();
+// Those told by the song page since the list was last read. They are its
+// own, kept current as they are written in, so what was read in the
+// meantime does not take their place.
+let _toldVersions = new Set();
 let _listWrap = null;
 // uid -> short name of everyone in the group, for who is working on what.
 // Loaded once, with the list's first load, so it first draws with names.
@@ -157,7 +164,8 @@ async function _loadSongs(quiet) {
   ]);
   try {
     const songs = await window.Db.listSongs(window.Auth.currentGroupId(), window.Auth.currentUser().uid);
-    await extras;
+    _toldVersions = new Set();
+    await Promise.all([extras, _storedPreviews(songs, gen)]);
     if (gen !== _gen) return false;
     _songs = songs;
     _loaded = true;
@@ -192,11 +200,17 @@ async function _loadSongs(quiet) {
  * all of them, not only those opened, are in the device's copy and open
  * offline (see auth.js). One read per version, a few at a time, once the
  * app has settled; a refresh reads only songs not read yet. Notes are left
- * to be read when a song is opened. */
+ * to be read when a song is opened.
+ *
+ * The compositions come first and are read every time, on a refresh and
+ * with nothing kept on the device too: the list previews their text. */
 let _kept = new Set();   // song ids whose versions this session has read
 async function _keepAllOnDevice(songs, gen) {
-  if (!(await window.Auth.persistence())) return;
-  const queue = songs.filter(s => !_kept.has(s.id));
+  const persistent = await window.Auth.persistence();
+  const queue = [
+    ...songs.filter(isOriginal),
+    ...songs.filter(s => persistent && !isOriginal(s) && !_kept.has(s.id))
+  ];
   queue.forEach(s => _kept.add(s.id));
   if (!queue.length) return;
   await new Promise(r => window.requestIdleCallback ? requestIdleCallback(r, { timeout: 5000 }) : setTimeout(r, 2000));
@@ -204,10 +218,58 @@ async function _keepAllOnDevice(songs, gen) {
     while (queue.length && gen === _gen) {
       const song = queue.shift();
       if (isOffline()) { _kept.delete(song.id); continue; }
-      try { await window.Db.listVersions(song.id); } catch (_) { _kept.delete(song.id); }
+      try {
+        const versions = await window.Db.listVersions(song.id);
+        if (gen === _gen && isOriginal(song)) _previewFrom(song.id, versions);
+      } catch (_) { _kept.delete(song.id); }
     }
   };
   await Promise.all([next(), next(), next()]);
+}
+
+// The compositions' versions as the device has them, so the list is drawn
+// with their previews already in. Not waited on for long: any that miss it
+// come with _keepAllOnDevice.
+const STORED_WAIT_MS = 500;
+function _storedPreviews(songs, gen) {
+  const read = Promise.all(songs.filter(isOriginal).map(async (song) => {
+    try {
+      const versions = await window.Db.listStoredVersions(song.id);
+      if (gen === _gen && versions.length && !_versionsOf.has(song.id)) _previewFrom(song.id, versions);
+    } catch (_) { /* nothing stored */ }
+  }));
+  return Promise.race([read, new Promise(r => setTimeout(r, STORED_WAIT_MS))]);
+}
+
+// Takes in a composition's versions, and its preview on the list if shown.
+function _previewFrom(songId, versions) {
+  if (_toldVersions.has(songId)) return;
+  _versionsOf.set(songId, versions);
+  const song = _songs.find(s => s.id === songId);
+  const link = song && _listWrap && [..._listWrap.querySelectorAll('.song-list__link')].find(a => a.dataset.song === songId);
+  if (link) link.querySelector('.song-list__snippet').textContent = _snippet(song);
+}
+
+// Called by the song page each time it draws the text: the versions
+// themselves, not a copy, so what is written in them next is there too.
+function noteVersions(songId, versions) {
+  _versionsOf.set(songId, versions);
+  _toldVersions.add(songId);
+}
+
+/* How a song begins: the original of a translation; of a composition, the
+ * version it opens on, or while that one is empty, the last one with any
+ * text. */
+function _snippet(song) {
+  let verses = song.originalVerses;
+  if (isOriginal(song)) {
+    const versions = orderVersions(song, _versionsOf.get(song.id) || []);
+    const written = (v) => !!v && window.Verses.hasLyrics(window.Verses.read(v.verses));
+    const opens = window.SongDetail.versionToOpen(song.id, versions);
+    const shown = written(opens) ? opens : versions.filter(written).pop();
+    verses = shown ? shown.verses : [];
+  }
+  return window.Sections.strip(window.Verses.toText(window.Verses.read(verses))).slice(0, 80);
 }
 
 // Re-fetches from Firestore — there are no live listeners for another
@@ -264,7 +326,7 @@ function _renderList(listWrap) {
         'data-song': song.id
       }, [
         el('span', { class: 'song-list__title' }, [song.title || 'Fără titlu']),
-        el('span', { class: 'song-list__snippet' }, [window.Sections.strip(window.Verses.toText(window.Verses.read(song.originalVerses))).slice(0, 80)]),
+        el('span', { class: 'song-list__snippet' }, [_snippet(song)]),
         _renderSongMeta(song)
       ])
     ]));
@@ -320,6 +382,7 @@ function noteUpdated(songId, patch) {
 
 function noteDeleted(songId) {
   _songs = _songs.filter(s => s.id !== songId);
+  _versionsOf.delete(songId);
 }
 
 function _openAddSong() {
@@ -557,6 +620,8 @@ function reset() {
   _offline = false;
   _fromDevice = false;
   _kept = new Set();
+  _versionsOf = new Map();
+  _toldVersions = new Set();
   _listScrollTop = 0;
   _query = '';
   _scope = 'group';
@@ -576,6 +641,6 @@ function reset() {
 // until the list has loaded it.
 function groupName() { return _groupName; }
 
-window.Songs = { render, restore, refresh, noteUpdated, noteDeleted, notesUnread, reset, groupName };
+window.Songs = { render, restore, refresh, noteUpdated, noteDeleted, noteVersions, notesUnread, reset, groupName };
 
 })();

@@ -289,6 +289,13 @@ async function listVersions(songId) {
   return snap.docs.map(d => ({ id: d.id, ...d.data() }));
 }
 
+// The same from the device's copy alone, at once and at no cost: none for a
+// song whose versions were never read here.
+async function listStoredVersions(songId) {
+  const snap = await _versionsRef(songId).orderBy('createdAt', 'asc').get({ source: 'cache' });
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+}
+
 async function addVersion(songId, { title, verses, createdBy }) {
   const now = Date.now();
   const ref = await _versionsRef(songId).add({
@@ -503,7 +510,7 @@ async function deleteScore(songId, score) {
 const _online = (fn) => async (...args) => { window.Utils.requireOnline(); return fn(...args); };
 
 window.Db = {
-  listSongs, getSong, getGroup, listVersions, watchSong, watchVersions, watchNotes, getSeen, seenAt, getNote,
+  listSongs, getSong, getGroup, listVersions, listStoredVersions, watchSong, watchVersions, watchNotes, getSeen, seenAt, getNote,
   setVersionVerses, setOriginalVerses,
   ...Object.fromEntries(Object.entries({
     addSong, updateSong, setDemoTitle, deleteSong, setSongStatus, setWorking, setVersionOrder,

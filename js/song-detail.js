@@ -83,6 +83,12 @@ function _rememberVersion(songId, versionId) {
 function _recallVersion(songId) {
   try { return localStorage.getItem(_rememberedVersionKey(songId)); } catch (_) { return null; }
 }
+// The version a song opens on here, of its versions in their order. Also
+// the one the song list previews a composition by.
+function versionToOpen(songId, versions) {
+  const remembered = _recallVersion(songId);
+  return versions.find(v => v.id === remembered) || versions[versions.length - 1] || null;
+}
 
 // Undo/redo history for the translation textarea — scoped to whichever
 // version is active, reset when the active version actually changes (see
@@ -179,10 +185,8 @@ async function render(root, songId, openNotesFor, entered) {
     ({ song: _song, versions: _versions } = await _loadSong(songId));
 
     const asked = openNotesFor && openNotesFor.versionId;
-    const remembered = _versions.some(v => v.id === asked) ? asked : _recallVersion(songId);
-    const rememberedStillExists = remembered && _versions.some(v => v.id === remembered);
-    _activeVersionId = rememberedStillExists ? remembered
-      : (_versions.length ? _versions[_versions.length - 1].id : null);
+    const opened = _versions.find(v => v.id === asked) || versionToOpen(songId, _versions);
+    _activeVersionId = opened ? opened.id : null;
   } catch (err) {
     _song = null;
     if (isNetworkError(err)) {
@@ -1666,6 +1670,7 @@ function _editedText({ verses, history, canEdit, write, save }) {
 }
 
 function _renderTextTab(content) {
+  window.Songs.noteVersions(_song.id, _versions);
   _watchNotes();
   const active = _activeVersion();
   const canEdit = _canEditVersion(active);
@@ -3468,6 +3473,6 @@ function reset() {
   _versesScrollTop = 0;
 }
 
-window.SongDetail = { render, resume, reset };
+window.SongDetail = { render, resume, reset, versionToOpen };
 
 })();
