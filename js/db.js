@@ -62,7 +62,9 @@
  *                               // until someone has since release 204
  *     createdBy: uid,
  *     createdAt: number (ms),
- *     updatedAt: number (ms)
+ *     updatedAt: number (ms),
+ *     updatedBy: uid              // who made that change; absent until one
+ *                                 // is made from release 209 on
  *   }
  *
  * Versions live in a subcollection so multiple people can edit different
@@ -76,7 +78,9 @@
  *     textBy: uid,                // who last saved them, as on the song
  *     createdBy: uid,
  *     createdAt: number (ms),
- *     updatedAt: number (ms)
+ *     updatedAt: number (ms),
+ *     updatedBy: uid              // who made that change; absent until one
+ *                                 // is made from release 209 on
  *   }
  *
  * Each version of a shared song has the team's observations on it, in the
@@ -219,9 +223,11 @@ async function addSong({ title, originalVerses, kind, shared, demoUrl, workers, 
   return ref.id;
 }
 
+// `updatedBy` goes with every updatedAt, so the date can be shown with a name.
 async function updateSong(songId, patch) {
   await fs().collection('songs').doc(songId).update({
     ...patch,
+    updatedBy: window.Auth.currentUser().uid,
     updatedAt: Date.now()
   });
 }
@@ -308,10 +314,10 @@ function _queued(write) {
 /* `by` goes with them as `textBy`, so whoever has the song open elsewhere
  * can be told who wrote what just came in (see watchSong). */
 function setVersionVerses(songId, versionId, verses, by) {
-  return _queued(() => _versionsRef(songId).doc(versionId).update({ verses, textBy: by, updatedAt: Date.now() }));
+  return _queued(() => _versionsRef(songId).doc(versionId).update({ verses, textBy: by, updatedBy: by, updatedAt: Date.now() }));
 }
 function setOriginalVerses(songId, verses, by) {
-  return _queued(() => fs().collection('songs').doc(songId).update({ originalVerses: verses, textBy: by, updatedAt: Date.now() }));
+  return _queued(() => fs().collection('songs').doc(songId).update({ originalVerses: verses, textBy: by, updatedBy: by, updatedAt: Date.now() }));
 }
 
 /* The open song and its versions, kept live, so text written on another
@@ -350,6 +356,7 @@ function watchVersions(songId, onChange, onError) {
 async function updateVersion(songId, versionId, patch) {
   await _versionsRef(songId).doc(versionId).update({
     ...patch,
+    updatedBy: window.Auth.currentUser().uid,
     updatedAt: Date.now()
   });
 }

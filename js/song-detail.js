@@ -525,7 +525,7 @@ function _songGone() {
 
 // The details of the song shown or acted on here besides its text.
 const SONG_DETAILS = ['title', 'kind', 'shared', 'status', 'workers', 'versionOrder',
-  'demoUrl', 'demoTitle', 'demoAuthor'];
+  'demoUrl', 'demoTitle', 'demoAuthor', 'updatedAt', 'updatedBy'];
 const _same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function _songCameIn({ exists, data, pending, fromCache }) {
@@ -564,6 +564,8 @@ function _versionsCameIn({ docs, pending, fromCache }) {
       changed = true;
       return;
     }
+    v.updatedAt = d.data.updatedAt;
+    v.updatedBy = d.data.updatedBy;
     if ((d.data.title || '') !== (v.title || '')) { v.title = d.data.title; changed = true; }
     if (!d.pending) _textCameIn(d.id, window.Verses.read(d.data.verses), d.data.textBy);
   });
@@ -2795,6 +2797,35 @@ async function _saveOriginalText(verses) {
   }
 }
 
+/* ---- dates ---- */
+
+// Who made the last change to a song or version, or null when that is not
+// known: before release 209 only the date was kept. One never changed since
+// was its creator's.
+function _changedBy(x) {
+  return x.updatedBy || (x.updatedAt === x.createdAt ? x.createdBy : null) || null;
+}
+
+// The last change to the song or to any of its versions, { at, by }: writing
+// in a version leaves the song's own date alone. Status, who is working on
+// it and observations are not changes to it.
+function _lastChange() {
+  const last = [_song, ..._versions].reduce((a, b) => ((b.updatedAt || 0) > (a.updatedAt || 0) ? b : a));
+  return { at: last.updatedAt, by: _changedBy(last) };
+}
+
+// A song's first version is made just after it: not yet a change.
+const CHANGED_AFTER_MS = 60 * 1000;
+
+/* "ieri, 21:15 · Maria". Without the name when it is not known, as for
+ * someone who has left the group, and on a personal song, which is all
+ * your own. `names`: uid -> short name. */
+function _whenBy(at, uid, names) {
+  const name = uid && isShared(_song) && names.get(uid);
+  return el('time', { datetime: new Date(at).toISOString(), title: new Date(at).toLocaleString('ro-RO') },
+    [window.Activity.formatWhen(at, Date.now()) + (name ? ' · ' + name : '')]);
+}
+
 function _openVersionList(content) {
   const overlay = el('div', { class: 'sheet-overlay', onclick: (e) => { if (e.target === overlay) closeSheet(overlay); } });
 
@@ -3164,6 +3195,17 @@ function _openStatusSheet() {
   const statusRow = el('div', { class: 'pill-row' });
   const workersText = el('p', { class: 'sheet__text' });
   const workBtn = el('button', { class: 'btn btn--wide' });
+  // When the song was made and last changed, and by whom.
+  const dates = el('div', { class: 'song-dates' });
+  function paintDates() {
+    const known = names || new Map();
+    const { at, by } = _lastChange();
+    const made = _song.createdAt;
+    dates.replaceChildren(...[
+      made ? el('div', {}, ['Creată: ', _whenBy(made, _song.createdBy, known)]) : null,
+      at && !(at - made < CHANGED_AFTER_MS) ? el('div', {}, ['Modificată: ', _whenBy(at, by, known)]) : null
+    ].filter(Boolean));
+  }
   // uid -> short name, once the members are in — at once if already known.
   let names = window.Auth.knownMembers().length ? _memberNames() : null;
 
@@ -3219,17 +3261,19 @@ function _openStatusSheet() {
     statusRow,
     el('div', { class: 'field' }, [el('span', { class: 'field__label' }, ['Lucrează la ea']), workersText]),
     workBtn,
+    dates,
     el('div', { class: 'sheet__actions' }, [
       el('button', { class: 'btn', onclick: () => closeSheet(overlay) }, ['Anulează']),
       saveBtn
     ])
   ]));
   paint();
+  paintDates();
   openSheet(overlay);
 
   window.Auth.groupMembers().then(members => {
     names = _memberNames(members);
-    if (overlay.isConnected) paint();
+    if (overlay.isConnected) { paint(); paintDates(); }
   });
 }
 
